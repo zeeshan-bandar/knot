@@ -149,7 +149,38 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			tableHeight = 5
 		}
 		m.table.SetHeight(tableHeight)
-		// Adjust column widths roughly based on total width if needed, but fixed is okay for now
+		
+		// Calculate available width for the table
+		// Border (2) + Padding (2) = 4 overhead from borderStyle
+		// + Table Cell Padding (1 left + 1 right per column = 2 * 6 columns = 12)
+		// Total overhead = 16.
+		availableWidth := m.width - 16
+		
+		// Define fixed widths for columns that don't need to expand
+		pidWidth := 6
+		portWidth := 6
+		protoWidth := 5 
+		cpuWidth := 10
+		memWidth := 10
+		
+		// Calculate remaining width for the Name column
+		fixedWidths := pidWidth + portWidth + protoWidth + cpuWidth + memWidth
+		nameWidth := availableWidth - fixedWidths
+		
+		// Ensure a reasonable minimum width for Name
+		if nameWidth < 15 {
+			nameWidth = 15
+		}
+		
+		newColumns := []table.Column{
+			{Title: "PID", Width: pidWidth},
+			{Title: "PORT", Width: portWidth},
+			{Title: "PROTO", Width: protoWidth},
+			{Title: "NAME", Width: nameWidth},
+			{Title: "CPU %", Width: cpuWidth},
+			{Title: "MEM %", Width: memWidth},
+		}
+		m.table.SetColumns(newColumns)
 
 	case []process.ProcessInfo:
 		m.allProcesses = msg
