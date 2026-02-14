@@ -72,7 +72,15 @@ func NewModel() model {
 }
 
 func (m model) Init() tea.Cmd {
-	return tea.Batch(fetchProcesses, textinput.Blink)
+	return tea.Batch(fetchProcesses, waitForNextTick(), textinput.Blink)
+}
+
+type tickMsg time.Time
+
+func waitForNextTick() tea.Cmd {
+	return tea.Tick(time.Second*2, func(t time.Time) tea.Msg {
+		return tickMsg(t)
+	})
 }
 
 func fetchProcesses() tea.Msg {
@@ -202,6 +210,24 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, fetchProcesses
 		}
 	
+	case tickMsg:
+		// Only refresh list if not in details view (or maybe even then?)
+		// To avoid jitter when selecting, we might pause refresh if user is interacting heavily.
+		// For now simple refresh.
+		var cmds []tea.Cmd
+		cmds = append(cmds, waitForNextTick())
+		
+		// If we are just viewing the list, update it.
+		// If we are in details view, we might want to update details?
+		// User requirement "list refresh auto". 
+		if !m.detailsView {
+			cmds = append(cmds, fetchProcesses)
+		} else if m.selectedProcess != nil {
+			// Optional: refresh details if open
+			cmds = append(cmds, fetchDetails(m.selectedProcess.ProcessInfo))
+		}
+		return m, tea.Batch(cmds...)
+
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
@@ -214,8 +240,16 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.table.SetHeight(tableHeight)
 		
+
+
 		// Calculate available width for the table
-		availableWidth := m.width - 16
+		// Overhead analysis:
+		// - Outer Border + Padding: 4
+		// - Column Padding: 7 columns * ~2 padding each = 14
+		// Total Overhead ~= 18.
+		// Previous 16 overflowed. 20 fit. 12 overflowed.
+		// Setting to 19 to fit consistently with a tiny safety margin.
+		availableWidth := m.width - 19
 		
 		pidWidth := 6
 		portWidth := 6
