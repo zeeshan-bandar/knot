@@ -1,0 +1,8 @@
+[tools]
+go = "latest"
+gemini-cli = "latest"
+node = "latest"
+
+[tasks]
+build = "go build -o knot ./cmd/knot"
+run = { depends = ["build"], run = "./knot" }

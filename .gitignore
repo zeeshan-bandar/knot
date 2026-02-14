@@ -1,0 +1,8 @@
+# Binaries
+knot
+*.exe
+*.test
+*.out
+
+# System files
+.DS_Store
