@@ -8,6 +8,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/table"
 	"github.com/charmbracelet/bubbles/textinput"
+	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"knot/internal/process"
@@ -24,6 +25,7 @@ type model struct {
 	
 	table     table.Model
 	textInput textinput.Model
+	viewport  viewport.Model
 	filtering bool
 }
 
@@ -63,11 +65,17 @@ func NewModel() model {
 		Bold(true)
 	t.SetStyles(s)
 
+	vp := viewport.New(0, 0)
+    vp.Style = lipgloss.NewStyle().
+        Background(colorBlack).
+        Padding(0, 2) // We can move padding to viewport instead of container
+
 	return model{
 		allProcesses:      []process.ProcessInfo{},
 		filteredProcesses: []process.ProcessInfo{},
 		textInput:         ti,
 		table:             t,
+        viewport:          vp,
 	}
 }
 
@@ -118,7 +126,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.selectedProcess = nil
 				return m, nil
 			case "k":
-				// Allow killing from details view too?
+				// Allow killing from details view
 				if m.selectedProcess != nil {
 					err := process.KillProcess(m.selectedProcess.PID)
 					if err != nil {
@@ -129,6 +137,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						return m, fetchProcesses
 					}
 				}
+            // Delegate other keys to viewport
+            default:
+                var cmd tea.Cmd
+                m.viewport, cmd = m.viewport.Update(msg)
+                return m, cmd
 			}
 			return m, nil
 		}
@@ -151,6 +164,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			var tiCmd tea.Cmd
 			m.textInput, tiCmd = m.textInput.Update(msg)
 			m.updateFiltered()
+			m.updateViewportContent() // In case viewport needs update? No, we filter outside details view.
 			return m, tiCmd
 		}
 
@@ -182,6 +196,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.detailsView = true
 					// Temporarily set selectedProcess with basic info until details arrive
 					m.selectedProcess = &process.ProcessDetails{ProcessInfo: selectedProc}
+                    m.updateViewportContent()
+                    m.viewport.GotoTop()
 					return m, fetchDetails(selectedProc)
 				}
 			}
@@ -232,6 +248,28 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 		
+		// Update viewport size
+        // Calculate the available space for the viewport
+        const overhead = 6 // Border(2) + Padding(2) + FooterHelp(2)
+        targetHeight := m.height * 8 / 10 // Use 80% height?
+        if targetHeight > m.height - overhead {
+            targetHeight = m.height - overhead
+        }
+        if targetHeight < 10 {
+            targetHeight = 10
+        }
+        m.viewport.Height = targetHeight
+        
+        // Width will be handled by render
+        targetWidth := 75
+        if m.width > 0 {
+             avail := m.width - 6 // overhead
+             if avail < targetWidth {
+                 targetWidth = avail 
+             }
+        }
+        m.viewport.Width = targetWidth
+
 		// Calculate available table height
 		// Title (2) + Stats (1) + Border Top/Bottom (2) + Footer (2) = ~7 lines overhead
 		tableHeight := m.height - 8
@@ -240,8 +278,6 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.table.SetHeight(tableHeight)
 		
-
-
 		// Calculate available width for the table
 		// Overhead analysis:
 		// - Outer Border + Padding: 4
@@ -275,6 +311,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			{Title: "MEM %", Width: memWidth},
 		}
 		m.table.SetColumns(newColumns)
+        
+        // Re-render viewport if details open to adjust wrapping
+        if m.detailsView {
+            m.updateViewportContent()
+        }
 
 	case []process.ProcessInfo:
 		m.allProcesses = msg
@@ -283,6 +324,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		
 	case *process.ProcessDetails:
 		m.selectedProcess = msg
+        m.updateViewportContent()
 		// m.detailsView is already true
 	
 	case error:
@@ -291,6 +333,77 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	m.table, cmd = m.table.Update(msg)
 	return m, cmd
+}
+
+func (m *model) updateViewportContent() {
+    if m.selectedProcess == nil { return }
+    content := m.renderDetailsContent(m.selectedProcess)
+    m.viewport.SetContent(content)
+}
+
+func (m model) renderDetailsContent(p *process.ProcessDetails) string {
+	// Create a nice box for details
+    // Use viewport width for layout
+    width := m.viewport.Width
+    // default if 0
+    if width == 0 { width = 50 } 
+
+	keyWidth := 15
+    valWidth := width - keyWidth - 4 // -4 padding/margin safety
+    if valWidth < 10 { valWidth = 10 }
+    
+	keyStyle := lipgloss.NewStyle().Foreground(colorHighlight).Bold(true).Width(keyWidth)
+	valStyle := lipgloss.NewStyle().Foreground(colorText).Width(valWidth) // Let value wrap
+	
+	row := func(k, v string) string {
+		return lipgloss.JoinHorizontal(lipgloss.Top, keyStyle.Render(k), valStyle.Render(v))
+	}
+	
+	// Format time
+	started := time.Unix(p.CreateTime/1000, 0).Format(time.RFC822)
+	
+	header := lipgloss.NewStyle().
+		Foreground(colorCyan).
+		Bold(true).
+		Width(width).
+		Align(lipgloss.Center).
+		Render(fmt.Sprintf("Process Details: %s", p.Name))
+	
+	content := []string{
+		header,
+		"",
+		row("PID:", fmt.Sprintf("%d", p.PID)),
+		row("Port:", fmt.Sprintf("%d", p.Port)),
+		row("Protocol:", p.Protocol),
+		row("State:", p.State),
+		row("Started:", started),
+		row("CWD:", p.Cwd),
+		row("Command:", p.CmdLine),
+		"",
+		lipgloss.NewStyle().Foreground(colorPink).Bold(true).Render("Open Files:"),
+	}
+	
+	if len(p.OpenFiles) == 0 {
+		content = append(content, valStyle.Render("No open files found or access denied"))
+	} else {
+		for _, f := range p.OpenFiles {
+            // No limit now, since we have scrolling
+			content = append(content, valStyle.Render("- "+f))
+		}
+	}
+
+    // Add Environment Variables (limited or full?)
+    // Let's show more since we can scroll
+    content = append(content, "", lipgloss.NewStyle().Foreground(colorCyan).Bold(true).Render("Environment:"))
+	if len(p.Environ) == 0 {
+		content = append(content, valStyle.Render("No environment variables found"))
+	} else {
+		for _, e := range p.Environ {
+			content = append(content, valStyle.Render("- "+e))
+		}
+	}
+    
+    return lipgloss.JoinVertical(lipgloss.Left, content...)
 }
 
 func (m *model) updateFiltered() {
@@ -336,10 +449,15 @@ func (m model) View() string {
 		return fmt.Sprintf("Error: %v\nPress 'r' to refresh.", m.err)
 	}
 
-	if m.detailsView && m.selectedProcess != nil {
-		return m.detailsViewRender()
-	}
-
+    // Render list view first
+    var listView string
+    if m.detailsView {
+        // Use dimmed styles for background
+        m.table.SetStyles(GetTableStyles(true))
+    } else {
+        m.table.SetStyles(GetTableStyles(false))
+    }
+    
 	title := titleStyle.Render("KNOT • NETWORK PROCESS MANAGER")
 	
 	totalProcs := len(m.allProcesses)
@@ -362,73 +480,42 @@ func (m model) View() string {
 		}
 		footer = helpStyle.Render(strings.Join(keys, "  "))
 	}
-
-	return lipgloss.JoinVertical(lipgloss.Left,
+    
+    listView = lipgloss.JoinVertical(lipgloss.Left,
 		title,
 		statsView,
 		tableView,
 		footer,
 	)
+
+	if m.detailsView && m.selectedProcess != nil {
+        // Render popup
+        // Use a modified render for popup that returns only the box
+        popupBox := m.detailsPopupBox()
+		return Overlay(listView, popupBox)
+	}
+
+	return listView
 }
 
-func (m model) detailsViewRender() string {
-	p := m.selectedProcess
-	
-	// Create a nice box for details
-	keyStyle := lipgloss.NewStyle().Foreground(colorHighlight).Bold(true).Width(15)
-	valStyle := lipgloss.NewStyle().Foreground(colorText)
-	
-	row := func(k, v string) string {
-		return lipgloss.JoinHorizontal(lipgloss.Top, keyStyle.Render(k), valStyle.Render(v))
-	}
-	
-	// Format time
-	started := time.Unix(p.CreateTime/1000, 0).Format(time.RFC822)
-	
-	content := []string{
-		row("Name:", p.Name),
-		row("PID:", fmt.Sprintf("%d", p.PID)),
-		row("Port:", fmt.Sprintf("%d", p.Port)),
-		row("Protocol:", p.Protocol),
-		row("State:", p.State),
-		row("Started:", started),
-		row("CWD:", p.Cwd),
-		row("Command:", p.CmdLine),
-		"",
-		lipgloss.NewStyle().Foreground(colorPink).Bold(true).Render("Open Files:"),
-	}
-	
-	if len(p.OpenFiles) == 0 {
-		content = append(content, valStyle.Render("No open files found or access denied"))
-	} else {
-		for _, f := range p.OpenFiles {
-			content = append(content, valStyle.Render("- "+f))
-		}
-	}
-
-    // Add Environment Variables (limited)
-    content = append(content, "", lipgloss.NewStyle().Foreground(colorCyan).Bold(true).Render("Environment (First 5):"))
-	if len(p.Environ) == 0 {
-		content = append(content, valStyle.Render("No environment variables found"))
-	} else {
-        count := 0
-		for _, e := range p.Environ {
-            if count >= 5 {
-                content = append(content, valStyle.Render("..."))
-                break
-            }
-			content = append(content, valStyle.Render("- "+e))
-            count++
-		}
-	}
-	
+func (m model) detailsPopupBox() string {
+	// Popup styling
+	// Use viewport dimensions which are updated in WindowSizeMsg
+    // Add border overhead
+    
 	block := lipgloss.NewStyle().
-		Padding(1, 2).
+		Padding(0, 0). // Padding is inside viewport now? Or viewport style has padding?
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(colorHighlight).
-		Render(lipgloss.JoinVertical(lipgloss.Left, content...))
+		Background(colorBlack). 
+        Width(m.viewport.Width + 2). // +2 for border
+        Height(m.viewport.Height + 2). // +2 for border
+		Render(m.viewport.View())
 		
-	help := helpStyle.Render("[esc/q] Back  [k] Kill Process")
+	help := helpStyle.Copy().
+		Align(lipgloss.Center).
+		Width(m.viewport.Width + 2). // Match the outer width of the block
+		Render("[esc/q] Back  [k] Kill Process  [↑/↓] Scroll")
 	
-	return lipgloss.JoinVertical(lipgloss.Left, block, help)
+	return lipgloss.JoinVertical(lipgloss.Center, block, help)
 }

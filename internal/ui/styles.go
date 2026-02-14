@@ -3,6 +3,7 @@ package ui
 import (
 	"strings"
 
+	"github.com/charmbracelet/bubbles/table"
 	"github.com/charmbracelet/lipgloss"
 )
 
@@ -52,7 +53,40 @@ var (
 	// CPU/Mem Styles
 	cpuStyle = lipgloss.NewStyle().Foreground(colorPink)
 	memStyle = lipgloss.NewStyle().Foreground(colorCyan)
+
+    // Dimmed colors for overlay background
+    colorDimmedText = lipgloss.Color("#555555")
+    colorDimmedHighlight = lipgloss.Color("#6272a4") // Darker purple
 )
+
+func GetTableStyles(dimmed bool) table.Styles {
+    s := table.DefaultStyles()
+    
+    if dimmed {
+        s.Header = s.Header.
+            BorderStyle(lipgloss.NormalBorder()).
+            BorderForeground(colorDimmedHighlight).
+            BorderBottom(true).
+            Foreground(colorDimmedText).
+            Bold(false)
+        s.Selected = s.Selected.
+            Foreground(colorDimmedText).
+            Background(lipgloss.NoColor{}). // Remove highlight background
+            Bold(false)
+        s.Cell = s.Cell.Foreground(colorDimmedText)
+    } else {
+        s.Header = s.Header.
+            BorderStyle(lipgloss.NormalBorder()).
+            BorderForeground(colorHighlight).
+            BorderBottom(true).
+            Bold(true)
+        s.Selected = s.Selected.
+            Foreground(colorText).
+            Background(colorDarkGray).
+            Bold(true)
+    }
+    return s
+}
 
 // ProgressBar renders a simple progress bar
 func ProgressBar(width int, percentage float64, color lipgloss.Color) string {
