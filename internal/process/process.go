@@ -115,6 +115,54 @@ func GetProcesses() ([]ProcessInfo, error) {
 	return processes, nil
 }
 
+// ProcessDetails holds comprehensive information about a process.
+type ProcessDetails struct {
+	ProcessInfo
+	Cwd        string
+	CreateTime int64
+	OpenFiles  []string
+	Environ    []string
+}
+
+// GetProcessDetails returns detailed information about a process.
+func GetProcessDetails(base ProcessInfo) (*ProcessDetails, error) {
+	proc, err := process.NewProcess(base.PID)
+	if err != nil {
+		return nil, fmt.Errorf("process not found: %w", err)
+	}
+
+	name, _ := proc.Name()
+	cmdLine, _ := proc.Cmdline()
+	cwd, _ := proc.Cwd()
+	createTime, _ := proc.CreateTime()
+	
+	// Open Files (limit to top 10 to avoid overwhelming UI)
+	openFiles, _ := proc.OpenFiles()
+	var filePaths []string
+	for i, f := range openFiles {
+		if i >= 10 {
+			break
+		}
+		filePaths = append(filePaths, f.Path)
+	}
+	
+	environ, _ := proc.Environ()
+
+	details := &ProcessDetails{
+		ProcessInfo: base,
+		Cwd:         cwd,
+		CreateTime:  createTime,
+		OpenFiles:   filePaths,
+		Environ:     environ,
+	}
+	
+	// Update mutable fields in case they changed
+	details.Name = name
+	details.CmdLine = cmdLine
+
+	return details, nil
+}
+
 // KillProcess kills the process with the given PID.
 func KillProcess(pid int32) error {
 	proc, err := process.NewProcess(pid)

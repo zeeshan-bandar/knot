@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"time"
 	"fmt"
 	"sort"
 	"strings"
@@ -15,6 +16,8 @@ import (
 type model struct {
 	allProcesses      []process.ProcessInfo
 	filteredProcesses []process.ProcessInfo
+	selectedProcess   *process.ProcessDetails
+	detailsView       bool
 	err               error
 	width             int
 	height            int
@@ -35,8 +38,9 @@ func NewModel() model {
 	columns := []table.Column{
 		{Title: "PID", Width: 6},
 		{Title: "PORT", Width: 6},
-		{Title: "PROTO", Width: 4},
+		{Title: "PROTO", Width: 5},
 		{Title: "NAME", Width: 15},
+		{Title: "STATUS", Width: 10},
 		{Title: "CPU %", Width: 10},
 		{Title: "MEM %", Width: 10},
 	}
@@ -83,11 +87,44 @@ func fetchProcesses() tea.Msg {
 	return procs
 }
 
+func fetchDetails(base process.ProcessInfo) tea.Cmd {
+	return func() tea.Msg {
+		details, err := process.GetProcessDetails(base)
+		if err != nil {
+			return err
+		}
+		return details
+	}
+}
+
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
+		// If in details view, handle exit keys
+		if m.detailsView {
+			switch msg.String() {
+			case "esc", "q":
+				m.detailsView = false
+				m.selectedProcess = nil
+				return m, nil
+			case "k":
+				// Allow killing from details view too?
+				if m.selectedProcess != nil {
+					err := process.KillProcess(m.selectedProcess.PID)
+					if err != nil {
+						m.err = err
+					} else {
+						m.detailsView = false
+						m.selectedProcess = nil
+						return m, fetchProcesses
+					}
+				}
+			}
+			return m, nil
+		}
+
 		if m.filtering {
 			switch msg.String() {
 			case "enter":
@@ -122,6 +159,33 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				var pid int32
 				fmt.Sscanf(selectedRow[0], "%d", &pid)
 				
+				// Find the process info
+				var selectedProc process.ProcessInfo
+				found := false
+				for _, p := range m.filteredProcesses {
+					if p.PID == pid {
+						selectedProc = p
+						found = true
+						break
+					}
+				}
+				
+				if found {
+					m.detailsView = true
+					// Temporarily set selectedProcess with basic info until details arrive
+					m.selectedProcess = &process.ProcessDetails{ProcessInfo: selectedProc}
+					return m, fetchDetails(selectedProc)
+				}
+			}
+		case "k":
+			if len(m.filteredProcesses) > 0 {
+				selectedRow := m.table.SelectedRow()
+				if selectedRow == nil {
+					return m, nil
+				}
+				var pid int32
+				fmt.Sscanf(selectedRow[0], "%d", &pid)
+				
 				err := process.KillProcess(pid)
 				if err != nil {
 					m.err = err
@@ -151,23 +215,18 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.table.SetHeight(tableHeight)
 		
 		// Calculate available width for the table
-		// Border (2) + Padding (2) = 4 overhead from borderStyle
-		// + Table Cell Padding (1 left + 1 right per column = 2 * 6 columns = 12)
-		// Total overhead = 16.
 		availableWidth := m.width - 16
 		
-		// Define fixed widths for columns that don't need to expand
 		pidWidth := 6
 		portWidth := 6
 		protoWidth := 5 
+		statusWidth := 10 // Added status
 		cpuWidth := 10
 		memWidth := 10
 		
-		// Calculate remaining width for the Name column
-		fixedWidths := pidWidth + portWidth + protoWidth + cpuWidth + memWidth
+		fixedWidths := pidWidth + portWidth + protoWidth + statusWidth + cpuWidth + memWidth
 		nameWidth := availableWidth - fixedWidths
 		
-		// Ensure a reasonable minimum width for Name
 		if nameWidth < 15 {
 			nameWidth = 15
 		}
@@ -177,6 +236,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			{Title: "PORT", Width: portWidth},
 			{Title: "PROTO", Width: protoWidth},
 			{Title: "NAME", Width: nameWidth},
+			{Title: "STATUS", Width: statusWidth},
 			{Title: "CPU %", Width: cpuWidth},
 			{Title: "MEM %", Width: memWidth},
 		}
@@ -186,6 +246,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.allProcesses = msg
 		m.updateFiltered()
 		m.err = nil
+		
+	case *process.ProcessDetails:
+		m.selectedProcess = msg
+		// m.detailsView is already true
 	
 	case error:
 		m.err = msg
@@ -215,14 +279,8 @@ func (m *model) updateFiltered() {
 	var rows []table.Row
 	for _, proc := range m.filteredProcesses {
 		// Use styles from styles.go logic here or pre-render strings
-		// But table.Row is just []string. Style is applied by table mostly.
-		// However, we can use lipgloss Render() inside cells if we want specialized cell coloring beyond row style.
-		// NOTE: bubbles/table truncates ANSI codes carefully.
 		
-		// cpuBar := ProgressBar(4, proc.CPUPercent, colorPink)
 		cpuVal := fmt.Sprintf("%.1f%%", proc.CPUPercent)
-		
-		// memBar := ProgressBar(4, float64(proc.MemPercent), colorCyan)
 		memVal := fmt.Sprintf("%.1f%%", proc.MemPercent)
 		
 		rows = append(rows, table.Row{
@@ -230,18 +288,22 @@ func (m *model) updateFiltered() {
 			fmt.Sprintf("%d", proc.Port),
 			proc.Protocol,
 			proc.Name,
+			proc.State,
 			cpuVal,
 			memVal,
 		})
 	}
 	
 	m.table.SetRows(rows)
-	// Reset cursor if needed or keep relative
 }
 
 func (m model) View() string {
 	if m.err != nil {
 		return fmt.Sprintf("Error: %v\nPress 'r' to refresh.", m.err)
+	}
+
+	if m.detailsView && m.selectedProcess != nil {
+		return m.detailsViewRender()
 	}
 
 	title := titleStyle.Render("KNOT • NETWORK PROCESS MANAGER")
@@ -259,7 +321,8 @@ func (m model) View() string {
 	} else {
 		keys := []string{
 			"[/] Filter",
-			"[Enter] Kill",
+			"[k] Kill",
+			"[Enter] Details",
 			"[r] Refresh",
 			"[q] Quit",
 		}
@@ -272,4 +335,66 @@ func (m model) View() string {
 		tableView,
 		footer,
 	)
+}
+
+func (m model) detailsViewRender() string {
+	p := m.selectedProcess
+	
+	// Create a nice box for details
+	keyStyle := lipgloss.NewStyle().Foreground(colorHighlight).Bold(true).Width(15)
+	valStyle := lipgloss.NewStyle().Foreground(colorText)
+	
+	row := func(k, v string) string {
+		return lipgloss.JoinHorizontal(lipgloss.Top, keyStyle.Render(k), valStyle.Render(v))
+	}
+	
+	// Format time
+	started := time.Unix(p.CreateTime/1000, 0).Format(time.RFC822)
+	
+	content := []string{
+		row("Name:", p.Name),
+		row("PID:", fmt.Sprintf("%d", p.PID)),
+		row("Port:", fmt.Sprintf("%d", p.Port)),
+		row("Protocol:", p.Protocol),
+		row("State:", p.State),
+		row("Started:", started),
+		row("CWD:", p.Cwd),
+		row("Command:", p.CmdLine),
+		"",
+		lipgloss.NewStyle().Foreground(colorPink).Bold(true).Render("Open Files:"),
+	}
+	
+	if len(p.OpenFiles) == 0 {
+		content = append(content, valStyle.Render("No open files found or access denied"))
+	} else {
+		for _, f := range p.OpenFiles {
+			content = append(content, valStyle.Render("- "+f))
+		}
+	}
+
+    // Add Environment Variables (limited)
+    content = append(content, "", lipgloss.NewStyle().Foreground(colorCyan).Bold(true).Render("Environment (First 5):"))
+	if len(p.Environ) == 0 {
+		content = append(content, valStyle.Render("No environment variables found"))
+	} else {
+        count := 0
+		for _, e := range p.Environ {
+            if count >= 5 {
+                content = append(content, valStyle.Render("..."))
+                break
+            }
+			content = append(content, valStyle.Render("- "+e))
+            count++
+		}
+	}
+	
+	block := lipgloss.NewStyle().
+		Padding(1, 2).
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(colorHighlight).
+		Render(lipgloss.JoinVertical(lipgloss.Left, content...))
+		
+	help := helpStyle.Render("[esc/q] Back  [k] Kill Process")
+	
+	return lipgloss.JoinVertical(lipgloss.Left, block, help)
 }
