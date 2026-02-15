@@ -251,7 +251,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Update viewport size
         // Calculate the available space for the viewport
         const overhead = 6 // Border(2) + Padding(2) + FooterHelp(2)
-        targetHeight := m.height * 8 / 10 // Use 80% height?
+        targetHeight := m.height / 2 // Use 50% height
         if targetHeight > m.height - overhead {
             targetHeight = m.height - overhead
         }
