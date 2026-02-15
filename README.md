@@ -32,13 +32,25 @@ go install github.com/yourusername/knot@latest
 
 ### Running Locally
 
-If you have built the binary:
+You can use `make` or `mise` to run the project:
 
 ```bash
-./knot
+make run      # Build and run
+make build    # Build binary only
+make test     # Run tests
+make fmt      # Format code
+make vet      # Vet code
 ```
 
-Or run directly from source:
+Or using `mise`:
+
+```bash
+mise run build
+mise run run
+mise run watch # Live reload with air
+```
+
+To run directly from source:
 
 ```bash
 go run ./cmd/knot

@@ -3,6 +3,13 @@ go = "latest"
 gemini-cli = "latest"
 node = "latest"
 
+golangci-lint = "latest"
+air = "latest"
+
 [tasks]
-build = "go build -o knot ./cmd/knot"
+build = "make build"
 run = { depends = ["build"], run = "./knot" }
+watch = "air"
+lint = "golangci-lint run"
+test = "make test"
+clean = "make clean"
