@@ -27,6 +27,7 @@ type model struct {
 	textInput textinput.Model
 	viewport  viewport.Model
 	filtering bool
+    activeColumns []table.Column
 }
 
 func NewModel() model {
@@ -40,9 +41,9 @@ func NewModel() model {
 	columns := []table.Column{
 		{Title: "PID", Width: 6},
 		{Title: "PORT", Width: 6},
-		{Title: "PROTO", Width: 5},
 		{Title: "NAME", Width: 15},
 		{Title: "STATUS", Width: 10},
+		{Title: "PROTO", Width: 5},
 		{Title: "CPU %", Width: 10},
 		{Title: "MEM %", Width: 10},
 	}
@@ -70,13 +71,15 @@ func NewModel() model {
         Background(colorBlack).
         Padding(0, 2) // We can move padding to viewport instead of container
 
-	return model{
+	m := model{
 		allProcesses:      []process.ProcessInfo{},
 		filteredProcesses: []process.ProcessInfo{},
 		textInput:         ti,
 		table:             t,
         viewport:          vp,
+		activeColumns:     columns,
 	}
+	return m
 }
 
 func (m model) Init() tea.Cmd {
@@ -248,29 +251,38 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 		
-		// Update viewport size
-        // Calculate the available space for the viewport
-        const overhead = 6 // Border(2) + Padding(2) + FooterHelp(2)
-        targetHeight := m.height / 2 // Use 50% height
-        if targetHeight > m.height - overhead {
-            targetHeight = m.height - overhead
-        }
-        if targetHeight < 10 {
-            targetHeight = 10
-        }
-        m.viewport.Height = targetHeight
-        
-        // Width will be handled by render
-        targetWidth := 75
-        if m.width > 0 {
-             avail := m.width - 6 // overhead
-             if avail < targetWidth {
-                 targetWidth = avail 
-             }
-        }
-        m.viewport.Width = targetWidth
+		// --- Viewport / Popup Sizing ---
+		// Dynamic width: 70% of terminal, restricted to reasonable bounds
+		targetWidth := int(float64(m.width) * 0.7)
+		if targetWidth > 120 {
+			targetWidth = 120
+		}
+		// Ensure it fits within valid width (minus borders/overhead)
+		maxAvail := m.width - 6
+		if targetWidth > maxAvail {
+			targetWidth = maxAvail
+		}
+		if targetWidth < 40 {
+			targetWidth = 40 // Minimum usable width
+			if targetWidth > maxAvail {
+				targetWidth = maxAvail // Absolute cap if terminal is tiny
+			}
+		}
+		m.viewport.Width = targetWidth
 
-		// Calculate available table height
+		// Dynamic height: 60% of terminal
+		targetHeight := int(float64(m.height) * 0.6)
+		if targetHeight < 10 {
+			targetHeight = 10
+		}
+		maxHeight := m.height - 4
+		if targetHeight > maxHeight {
+			targetHeight = maxHeight
+		}
+		m.viewport.Height = targetHeight
+		
+		// --- Table Sizing ---
+		// Calculate available height
 		// Title (2) + Stats (1) + Border Top/Bottom (2) + Footer (2) = ~7 lines overhead
 		tableHeight := m.height - 8
 		if tableHeight < 5 {
@@ -278,40 +290,95 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.table.SetHeight(tableHeight)
 		
-		// Calculate available width for the table
-		// Overhead analysis:
-		// - Outer Border + Padding: 4
-		// - Column Padding: 7 columns * ~2 padding each = 14
-		// Total Overhead ~= 18.
-		// Previous 16 overflowed. 20 fit. 12 overflowed.
-		// Setting to 19 to fit consistently with a tiny safety margin.
-		availableWidth := m.width - 19
-		
-		pidWidth := 6
-		portWidth := 6
-		protoWidth := 5 
-		statusWidth := 10 // Added status
-		cpuWidth := 10
-		memWidth := 10
-		
-		fixedWidths := pidWidth + portWidth + protoWidth + statusWidth + cpuWidth + memWidth
-		nameWidth := availableWidth - fixedWidths
-		
-		if nameWidth < 15 {
-			nameWidth = 15
+		// Calculate available width for the table content
+		// Overhead: Border(2) + Padding(2) + Column Spacing (2 * ~7 cols)
+		// Approx 20 chars of overhead to be safe
+		const totalOverhead = 20
+		availableWidth := m.width - totalOverhead
+		if availableWidth < 20 {
+			availableWidth = 20
 		}
 		
-		newColumns := []table.Column{
-			{Title: "PID", Width: pidWidth},
-			{Title: "PORT", Width: portWidth},
-			{Title: "PROTO", Width: protoWidth},
-			{Title: "NAME", Width: nameWidth},
-			{Title: "STATUS", Width: statusWidth},
-			{Title: "CPU %", Width: cpuWidth},
-			{Title: "MEM %", Width: memWidth},
+		// Define column allocations as percentages
+		// PID: 8%, PORT: 8%, STATUS: 12%, PROTO: 7%, CPU: 10%, MEM: 10%
+		// NAME: Remainder
+		
+		calcWidth := func(pct float64, minW int) int {
+			w := int(float64(availableWidth) * pct)
+			if w < minW {
+				return minW
+			}
+			return w
 		}
-		m.table.SetColumns(newColumns)
+		
+		// Calculate Potential Widths
+		pidWidth := calcWidth(0.08, 5)
+		portWidth := calcWidth(0.08, 5)
+		statusWidth := calcWidth(0.12, 8)
+		protoWidth := calcWidth(0.07, 4)
+		cpuWidth := calcWidth(0.10, 6)
+		memWidth := calcWidth(0.10, 6)
+		
+		// Determine which columns fit
+		// We add columns in priority order. 
+		// PID, PORT, NAME must always be there.
+		
+		var cols []table.Column
+		cols = append(cols, table.Column{Title: "PID", Width: pidWidth})
+		cols = append(cols, table.Column{Title: "PORT", Width: portWidth})
+		
+		// We'll calculate used width to see what remains for NAME
+		usedWidth := pidWidth + portWidth
+		
+		// Optional Columns
+		showStatus := availableWidth >= 50
+		showProto := availableWidth >= 70
+		showStats := availableWidth >= 90
+		
+		// Layout: PID | PORT | NAME | STATUS | PROTO | CPU | MEM
+		type colDef struct { title string; width int }
+		var optionalCols []colDef
+		
+		if showStatus {
+			optionalCols = append(optionalCols, colDef{"STATUS", statusWidth})
+			usedWidth += statusWidth
+		}
+		if showProto {
+			optionalCols = append(optionalCols, colDef{"PROTO", protoWidth})
+			usedWidth += protoWidth
+		}
+		if showStats {
+			optionalCols = append(optionalCols, colDef{"CPU %", cpuWidth})
+			usedWidth += cpuWidth
+			optionalCols = append(optionalCols, colDef{"MEM %", memWidth})
+			usedWidth += memWidth
+		}
+		
+		// Remainder for name
+		nameWidth := availableWidth - usedWidth
+		if nameWidth < 10 {
+			nameWidth = 10
+		}
+		
+		// Assemble final columns
+		cols = append(cols, table.Column{Title: "NAME", Width: nameWidth})
+		for _, c := range optionalCols {
+			cols = append(cols, table.Column{Title: c.title, Width: c.width})
+		}
+		
+		m.activeColumns = cols
+		m.table.SetColumns(cols)
         
+        // Update text input width to match table width roughly
+        if m.width > 20 {
+            m.textInput.Width = m.width - 10
+        } else {
+            m.textInput.Width = 10
+        }
+		
+		// Force update of rows to match new columns
+		m.updateFiltered()
+
         // Re-render viewport if details open to adjust wrapping
         if m.detailsView {
             m.updateViewportContent()
@@ -422,7 +489,13 @@ func (m *model) updateFiltered() {
 		m.filteredProcesses = filtered
 	}
 	
-	// Convert to Table Rows
+	// Get current columns from activeColumns
+	cols := m.activeColumns
+    if len(cols) == 0 {
+         // Fallback if activeColumns is empty (e.g. init)
+         cols = m.table.Columns()
+    }
+    
 	var rows []table.Row
 	for _, proc := range m.filteredProcesses {
 		// Use styles from styles.go logic here or pre-render strings
@@ -430,15 +503,30 @@ func (m *model) updateFiltered() {
 		cpuVal := fmt.Sprintf("%.1f%%", proc.CPUPercent)
 		memVal := fmt.Sprintf("%.1f%%", proc.MemPercent)
 		
-		rows = append(rows, table.Row{
-			fmt.Sprintf("%d", proc.PID),
-			fmt.Sprintf("%d", proc.Port),
-			proc.Protocol,
-			proc.Name,
-			proc.State,
-			cpuVal,
-			memVal,
-		})
+		// Create row with exact length of active columns
+		row := make(table.Row, len(cols))
+		
+		// Match by Title so row order follows whatever columns are active.
+		for i, col := range cols {
+			switch col.Title {
+			case "PID":
+				row[i] = fmt.Sprintf("%d", proc.PID)
+			case "PORT":
+				row[i] = fmt.Sprintf("%d", proc.Port)
+			case "NAME":
+				row[i] = proc.Name
+			case "STATUS":
+				row[i] = proc.State
+			case "PROTO":
+				row[i] = proc.Protocol
+			case "CPU %":
+				row[i] = cpuVal
+			case "MEM %":
+				row[i] = memVal
+			}
+		}
+		
+		rows = append(rows, row)
 	}
 	
 	m.table.SetRows(rows)
